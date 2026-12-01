@@ -13,8 +13,10 @@
 
 // ====================== CONFIGURA AQUÍ ======================
 const URL_HOJA = 'PEGA_AQUI_EL_LINK_DE_TU_HOJA_DE_LEADS';
-const ASUNTO_BORRADOR = 'voluntariado en el exterior'; // una parte del asunto del borrador
-const PROGRAMA = 'GV';            // 'GV', 'GT' o 'TODOS'
+// Una parte del asunto de cada borrador. A cada persona le llega el de su programa.
+const ASUNTO_GV = 'voluntariado en el exterior';
+const ASUNTO_GT = 'prácticas profesionales';
+const PROGRAMA = 'TODOS';         // 'GV', 'GT' o 'TODOS'
 const NOMBRE_REMITENTE = 'AIESEC Colombia';
 // =============================================================
 
@@ -22,14 +24,18 @@ const PESTANA = 'Contactos';
 const ESTADOS_EXCLUIDOS = ['no cumple', 'no interesado'];
 
 function enviarPrueba() {
-  const p = plantilla_();
   const yo = Session.getEffectiveUser().getEmail();
-  enviar_(yo, p, 'Prueba', 'Prueba Ejemplo');
-  console.log('✅ Prueba enviada a ' + yo + '. Revísala antes de enviar a todos.');
+  ['GV', 'GT'].forEach(function (prog) {
+    if (PROGRAMA !== 'TODOS' && prog !== PROGRAMA) return;
+    enviar_(yo, plantilla_(prog), 'Prueba', 'Prueba Ejemplo');
+    console.log('✅ Prueba ' + prog + ' enviada a ' + yo);
+  });
+  console.log('Revisa las pruebas (texto e imágenes) antes de enviar a todos.');
 }
 
 function enviarALosQueFaltan() {
-  const p = plantilla_();
+  const plantillas = {};
+  const p_ = function (prog) { return plantillas[prog] || (plantillas[prog] = plantilla_(prog)); };
   const sh = SpreadsheetApp.openByUrl(URL_HOJA).getSheetByName(PESTANA);
   if (!sh) throw new Error('No encuentro la pestaña "' + PESTANA + '" en la hoja.');
   const vals = sh.getDataRange().getValues();
@@ -55,7 +61,7 @@ function enviarALosQueFaltan() {
     if (PROGRAMA !== 'TODOS' && prog !== PROGRAMA) continue;
     if (cupo <= 0 || Date.now() - inicio > 270000) { res.pendientes++; continue; }
     try {
-      enviar_(correo, p, primerNombre_(nombre), nombre);
+      enviar_(correo, p_(prog), primerNombre_(nombre), nombre);
       sh.getRange(r + 1, cEnviado + 1).setValue(new Date());
       res.enviados++;
       cupo--;
@@ -69,12 +75,32 @@ function enviarALosQueFaltan() {
   return res;
 }
 
-function plantilla_() {
-  const buscado = normalizar_(ASUNTO_BORRADOR);
+function plantilla_(prog) {
+  const asunto = prog === 'GT' ? ASUNTO_GT : ASUNTO_GV;
+  const buscado = normalizar_(asunto);
   const d = GmailApp.getDrafts().filter(function (x) { return normalizar_(x.getMessage().getSubject()).indexOf(buscado) >= 0; })[0];
-  if (!d) throw new Error('No encontré un borrador cuyo asunto contenga "' + ASUNTO_BORRADOR + '" en ' + Session.getEffectiveUser().getEmail());
+  if (!d) throw new Error('No encontré un borrador cuyo asunto contenga "' + asunto + '" en ' + Session.getEffectiveUser().getEmail());
   const m = d.getMessage();
-  return { asunto: m.getSubject(), html: m.getBody(), texto: m.getPlainBody(), adjuntos: m.getAttachments({ includeInlineImages: false }) };
+  return { asunto: m.getSubject(), html: m.getBody(), texto: m.getPlainBody(),
+    adjuntos: m.getAttachments({ includeInlineImages: false }), imagenes: imagenesEnLinea_(m) };
+}
+
+// Las imágenes pegadas dentro del borrador (encabezado, pie) van como <img src="cid:...">.
+// Se buscan sus Content-ID en el mensaje original para volver a incluirlas al enviar.
+function imagenesEnLinea_(m) {
+  const blobs = m.getAttachments({ includeInlineImages: true, includeAttachments: false });
+  if (!blobs.length) return {};
+  const raw = m.getRawContent();
+  const out = {};
+  blobs.forEach(function (b) {
+    const nombre = b.getName();
+    const i = raw.indexOf(nombre);
+    if (i < 0) return;
+    const parte = raw.substring(i, i + 800);
+    const cid = /Content-ID:\s*<([^>]+)>/i.exec(parte) || /X-Attachment-Id:\s*(\S+)/i.exec(parte);
+    if (cid) out[cid[1]] = b;
+  });
+  return out;
 }
 
 function enviar_(para, p, primer, completo) {
@@ -84,6 +110,7 @@ function enviar_(para, p, primer, completo) {
   // Los emojis "largos" (📈😊🔗🎉) se dañan al enviar desde Apps Script: se convierten a códigos HTML.
   const o = { to: para, subject: pon(p.asunto), body: pon(p.texto), htmlBody: emojisSeguros_(pon(p.html)), name: NOMBRE_REMITENTE };
   if (p.adjuntos.length) o.attachments = p.adjuntos;
+  if (Object.keys(p.imagenes || {}).length) o.inlineImages = p.imagenes;
   MailApp.sendEmail(o);
 }
 
